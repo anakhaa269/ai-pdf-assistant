@@ -5,6 +5,7 @@
 
 const API_BASE_URL = "";
 
+
 // ==========================================
 // HTML ELEMENTS
 // ==========================================
@@ -24,12 +25,19 @@ const sendBtn = document.getElementById("sendBtn");
 
 const newChatBtn = document.getElementById("newChatBtn");
 
+
+// ==========================================
+// SESSION CONFIGURATION
+// ==========================================
+
+const FETCH_OPTIONS = {
+    credentials: "same-origin"
+};
+
+
 // ==========================================
 // CHAT HISTORY UI
 // ==========================================
-
-// Create the history section dynamically.
-// No HTML modification is required.
 
 const chatHistorySection = document.createElement("div");
 
@@ -52,7 +60,6 @@ newChatBtn.insertAdjacentElement(
     chatHistorySection
 );
 
-// Basic history styling
 
 const historyStyle = document.createElement("style");
 
@@ -110,6 +117,7 @@ historyStyle.textContent = `
 
 document.head.appendChild(historyStyle);
 
+
 // ==========================================
 // APPLICATION DATA
 // ==========================================
@@ -122,6 +130,33 @@ let currentChatId = null;
 
 let isProcessing = false;
 
+
+// ==========================================
+// INITIALIZE ANONYMOUS SESSION
+// ==========================================
+
+async function initializeSession() {
+
+    const response = await fetch(
+        `${API_BASE_URL}/api/session`,
+        {
+            ...FETCH_OPTIONS,
+            method: "GET"
+        }
+    );
+
+    if (!response.ok) {
+        throw new Error("Could not initialize your workspace.");
+    }
+
+    const result = await response.json();
+
+    console.log("Anonymous workspace initialized.");
+
+    return result;
+}
+
+
 // ==========================================
 // LOAD DOCUMENTS
 // ==========================================
@@ -131,7 +166,8 @@ async function loadDocuments() {
     try {
 
         const response = await fetch(
-            `${API_BASE_URL}/api/documents`
+            `${API_BASE_URL}/api/documents`,
+            FETCH_OPTIONS
         );
 
         if (!response.ok) {
@@ -174,6 +210,7 @@ async function loadDocuments() {
     }
 
 }
+
 
 // ==========================================
 // DISPLAY DOCUMENTS
@@ -225,6 +262,7 @@ function displayDocuments() {
 
 }
 
+
 // ==========================================
 // SELECT DOCUMENT
 // ==========================================
@@ -251,6 +289,7 @@ function selectDocument(doc) {
 
 }
 
+
 // ==========================================
 // UPDATE SELECTED DOCUMENT
 // ==========================================
@@ -270,6 +309,7 @@ function updateSelectedDocument() {
     pageTitle.textContent = "Chat with your PDF";
 
 }
+
 
 // ==========================================
 // UPLOAD MULTIPLE PDF FILES
@@ -307,6 +347,7 @@ pdfInput.addEventListener("change", async function () {
             const response = await fetch(
                 `${API_BASE_URL}/api/upload`,
                 {
+                    ...FETCH_OPTIONS,
                     method: "POST",
                     body: formData
                 }
@@ -378,6 +419,7 @@ pdfInput.addEventListener("change", async function () {
 
 });
 
+
 // ==========================================
 // LOAD SAVED CHAT HISTORY
 // ==========================================
@@ -395,7 +437,10 @@ async function loadChatHistory() {
 
         }
 
-        const response = await fetch(url);
+        const response = await fetch(
+            url,
+            FETCH_OPTIONS
+        );
 
         if (!response.ok) {
 
@@ -417,6 +462,7 @@ async function loadChatHistory() {
     }
 
 }
+
 
 // ==========================================
 // DISPLAY SAVED CHATS
@@ -482,6 +528,7 @@ function displayChatHistory(chats) {
 
 }
 
+
 // ==========================================
 // OPEN AN OLD CONVERSATION
 // ==========================================
@@ -495,7 +542,8 @@ async function openChat(chatId) {
     try {
 
         const response = await fetch(
-            `${API_BASE_URL}/api/chats/${encodeURIComponent(chatId)}`
+            `${API_BASE_URL}/api/chats/${encodeURIComponent(chatId)}`,
+            FETCH_OPTIONS
         );
 
         const result = await response.json();
@@ -540,8 +588,6 @@ async function openChat(chatId) {
 
         welcomeScreen.style.display = "none";
 
-        // Restore all previous messages
-
         (result.messages || []).forEach(message => {
 
             const type = message.role === "user"
@@ -572,6 +618,7 @@ async function openChat(chatId) {
     }
 
 }
+
 
 // ==========================================
 // DISPLAY CHAT MESSAGE
@@ -610,6 +657,7 @@ function addMessage(message, type, sourcePages = []) {
     });
 
 }
+
 
 // ==========================================
 // ASK QUESTION
@@ -654,6 +702,7 @@ async function askQuestion() {
         const response = await fetch(
             `${API_BASE_URL}/api/ask`,
             {
+                ...FETCH_OPTIONS,
                 method: "POST",
 
                 headers: {
@@ -693,8 +742,6 @@ async function askQuestion() {
             result.source_pages || []
         );
 
-        // Refresh history after every successful answer
-
         await loadChatHistory();
 
         console.log("AI response:", result);
@@ -722,11 +769,13 @@ async function askQuestion() {
 
 }
 
+
 // ==========================================
 // SEND BUTTON
 // ==========================================
 
 sendBtn.addEventListener("click", askQuestion);
+
 
 // ==========================================
 // ENTER KEY TO SEND MESSAGE
@@ -747,6 +796,7 @@ questionInput.addEventListener("keydown", function (event) {
 
 });
 
+
 // ==========================================
 // ENABLE / DISABLE SEND BUTTON
 // ==========================================
@@ -764,6 +814,7 @@ questionInput.addEventListener(
     "input",
     updateSendButton
 );
+
 
 // ==========================================
 // NEW CHAT BUTTON
@@ -795,6 +846,7 @@ newChatBtn.addEventListener("click", function () {
 
 });
 
+
 // ==========================================
 // INITIALIZE APPLICATION
 // ==========================================
@@ -803,9 +855,26 @@ async function initializeApp() {
 
     questionInput.disabled = true;
 
-    await loadDocuments();
+    sendBtn.disabled = true;
 
-    console.log("AI PDF Assistant initialized.");
+    try {
+
+        // Initialize the browser's private workspace first.
+        await initializeSession();
+
+        // Load only documents belonging to this workspace.
+        await loadDocuments();
+
+        console.log("AI PDF Assistant initialized.");
+
+    } catch (error) {
+
+        console.error("Application initialization error:", error);
+
+        documentList.textContent =
+            "Unable to initialize your workspace. Please refresh.";
+
+    }
 
 }
 

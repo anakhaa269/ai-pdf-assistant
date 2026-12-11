@@ -1,3 +1,4 @@
+
 import time
 import os
 import re
@@ -9,9 +10,9 @@ import faiss
 import numpy as np
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, Request
 from fastapi.responses import FileResponse
-from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 from pydantic import BaseModel
 
 from google import genai
@@ -44,8 +45,16 @@ EMBEDDING_MODEL = "gemini-embedding-001"
 EMBEDDING_DIMENSION = 768
 EMBEDDING_BATCH_SIZE = 50
 
+SESSION_SECRET = os.getenv("SESSION_SECRET")
+
+if not SESSION_SECRET:
+    raise RuntimeError("SESSION_SECRET environment variable is missing.")
+
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
+# Documents currently loaded by this server process.
 documents = {}
 
 
@@ -56,20 +65,53 @@ documents = {}
 app = FastAPI(
     title="AI PDF Assistant",
     description="Ask questions and get answers from uploaded PDF documents.",
-    version="1.0.0"
+    version="2.0.0"
 )
 
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    SessionMiddleware,
+    secret_key=SESSION_SECRET,
+    session_cookie="pdf_assistant_session",
+    same_site="lax",
+    https_only=COOKIE_SECURE
 )
 
 
 # =========================================================
-# 3. DATABASE INITIALIZATION
+# 3. ANONYMOUS WORKSPACE
+# =========================================================
+
+def get_workspace_id(request: Request):
+    """
+    Get the unique workspace belonging to this browser session.
+    """
+
+    workspace_id = request.session.get("workspace_id")
+
+    if not workspace_id:
+        workspace_id = str(uuid.uuid4())
+        request.session["workspace_id"] = workspace_id
+
+    return workspace_id
+
+
+@app.get("/api/session")
+def create_session(request: Request):
+    """
+    Initialize an anonymous workspace.
+    """
+
+    workspace_id = get_workspace_id(request)
+
+    return {
+        "status": "success",
+        "message": "Workspace initialized.",
+        "workspace": "anonymous"
+    }
+
+
+# =========================================================
+# 4. DATABASE CONNECTION
 # =========================================================
 
 def get_database_connection():
@@ -79,7 +121,12 @@ def get_database_connection():
     return connection
 
 
+# =========================================================
+# 5. DATABASE INITIALIZATION
+# =========================================================
+
 def initialize_database():
+
     connection = get_database_connection()
     cursor = connection.cursor()
 
@@ -87,11 +134,26 @@ def initialize_database():
         CREATE TABLE IF NOT EXISTS chats (
             chat_id TEXT PRIMARY KEY,
             document_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL DEFAULT '',
             title TEXT NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+
+    # Migrate an existing database if necessary.
+    columns = [
+        row["name"]
+        for row in cursor.execute(
+            "PRAGMA table_info(chats)"
+        ).fetchall()
+    ]
+
+    if "owner_id" not in columns:
+        cursor.execute("""
+            ALTER TABLE chats
+            ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''
+        """)
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS messages (
@@ -111,6 +173,11 @@ def initialize_database():
         ON messages(chat_id)
     """)
 
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_chats_owner_id
+        ON chats(owner_id)
+    """)
+
     connection.commit()
     connection.close()
 
@@ -119,7 +186,7 @@ initialize_database()
 
 
 # =========================================================
-# 4. REQUEST MODEL
+# 6. REQUEST MODEL
 # =========================================================
 
 class QuestionRequest(BaseModel):
@@ -129,16 +196,18 @@ class QuestionRequest(BaseModel):
 
 
 # =========================================================
-# 5. PDF TEXT EXTRACTION
+# 7. PDF TEXT EXTRACTION
 # =========================================================
 
 def extract_pdf_pages(pdf_path):
+
     pages = []
 
     try:
         pdf_document = fitz.open(pdf_path)
 
         for page_number, page in enumerate(pdf_document):
+
             text = page.get_text("text")
 
             if text.strip():
@@ -156,20 +225,23 @@ def extract_pdf_pages(pdf_path):
 
 
 # =========================================================
-# 6. TEXT CHUNKING
+# 8. TEXT CHUNKING
 # =========================================================
 
 def create_chunks(pages):
+
     chunks = []
     step = CHUNK_SIZE - CHUNK_OVERLAP
 
     for page_data in pages:
+
         text = page_data["text"]
         page_number = page_data["page"]
 
         start = 0
 
         while start < len(text):
+
             end = start + CHUNK_SIZE
             chunk_text = text[start:end].strip()
 
@@ -185,9 +257,8 @@ def create_chunks(pages):
 
 
 # =========================================================
-# 7. GEMINI EMBEDDINGS
+# 9. GEMINI EMBEDDINGS
 # =========================================================
-
 
 def generate_embeddings(texts, task_type):
 
@@ -219,6 +290,11 @@ def generate_embeddings(texts, task_type):
                 if not response.embeddings:
                     raise ValueError(
                         "Gemini returned empty embeddings."
+                    )
+
+                if len(response.embeddings) != len(batch):
+                    raise ValueError(
+                        "Gemini returned an unexpected number of embeddings."
                     )
 
                 for item in response.embeddings:
@@ -261,47 +337,13 @@ def generate_embeddings(texts, task_type):
 
     return embeddings
 
-    if client is None:
-        raise HTTPException(
-            status_code=500,
-            detail="Gemini API key is missing."
-        )
-
-    all_embeddings = []
-
-    for start in range(0, len(texts), EMBEDDING_BATCH_SIZE):
-        batch = texts[start:start + EMBEDDING_BATCH_SIZE]
-
-        response = client.models.embed_content(
-            model=EMBEDDING_MODEL,
-            contents=batch,
-            config=EmbedContentConfig(
-                task_type=task_type,
-                output_dimensionality=EMBEDDING_DIMENSION
-            )
-        )
-
-        if not response.embeddings:
-            raise ValueError("Gemini returned empty embeddings.")
-
-        for item in response.embeddings:
-            all_embeddings.append(item.values)
-
-    embeddings = np.asarray(all_embeddings, dtype="float32")
-
-    if embeddings.ndim != 2 or len(embeddings) != len(texts):
-        raise ValueError("Invalid embedding response from Gemini.")
-
-    faiss.normalize_L2(embeddings)
-
-    return embeddings
-
 
 # =========================================================
-# 8. CREATE FAISS INDEX
+# 10. CREATE FAISS INDEX
 # =========================================================
 
 def create_faiss_index(chunks):
+
     if not chunks:
         raise ValueError("No readable text was found in this PDF.")
 
@@ -319,17 +361,23 @@ def create_faiss_index(chunks):
 
 
 # =========================================================
-# 9. PAGE NUMBER DETECTION
+# 11. PAGE NUMBER DETECTION
 # =========================================================
 
 def detect_page_number(question):
+
     patterns = [
         r"\bpage\s*(?:number\s*)?(\d+)\b",
         r"\bpage\s*#\s*(\d+)\b"
     ]
 
     for pattern in patterns:
-        match = re.search(pattern, question, re.IGNORECASE)
+
+        match = re.search(
+            pattern,
+            question,
+            re.IGNORECASE
+        )
 
         if match:
             return int(match.group(1))
@@ -338,10 +386,11 @@ def detect_page_number(question):
 
 
 # =========================================================
-# 10. RETRIEVE PAGE CHUNKS
+# 12. RETRIEVE PAGE CHUNKS
 # =========================================================
 
 def retrieve_page_chunks(document, page_number):
+
     return [
         chunk
         for chunk in document["chunks"]
@@ -350,10 +399,11 @@ def retrieve_page_chunks(document, page_number):
 
 
 # =========================================================
-# 11. SEMANTIC SEARCH
+# 13. SEMANTIC SEARCH
 # =========================================================
 
 def retrieve_relevant_chunks(document, question):
+
     question_embedding = generate_embeddings(
         [question],
         task_type="RETRIEVAL_QUERY"
@@ -367,10 +417,12 @@ def retrieve_relevant_chunks(document, question):
     relevant_chunks = []
 
     for score, index_position in zip(distances[0], indices[0]):
+
         if index_position < 0:
             continue
 
         if score >= SIMILARITY_THRESHOLD:
+
             chunk = document["chunks"][index_position]
 
             relevant_chunks.append({
@@ -383,12 +435,12 @@ def retrieve_relevant_chunks(document, question):
 
 
 # =========================================================
-# 12. SQLITE CHAT HISTORY
+# 14. SQLITE CHAT HISTORY
 # =========================================================
 
 def get_chat_history(chat_id):
-    connection = get_database_connection()
 
+    connection = get_database_connection()
     cursor = connection.cursor()
 
     cursor.execute("""
@@ -398,60 +450,91 @@ def get_chat_history(chat_id):
         ORDER BY id ASC
     """, (chat_id,))
 
-    messages = [dict(row) for row in cursor.fetchall()]
+    messages = [
+        dict(row)
+        for row in cursor.fetchall()
+    ]
 
     connection.close()
 
     return messages
 
 
-def save_chat_messages(chat_id, document_id, question, answer):
+def save_chat_messages(
+    chat_id,
+    document_id,
+    owner_id,
+    question,
+    answer
+):
+
     connection = get_database_connection()
     cursor = connection.cursor()
 
     cursor.execute("""
         INSERT OR IGNORE INTO chats (
-            chat_id, document_id, title
+            chat_id,
+            document_id,
+            owner_id,
+            title
         )
-        VALUES (?, ?, ?)
-    """, (chat_id, document_id, question[:80]))
+        VALUES (?, ?, ?, ?)
+    """, (
+        chat_id,
+        document_id,
+        owner_id,
+        question[:80]
+    ))
 
     cursor.execute("""
-        INSERT INTO messages (chat_id, role, content)
+        INSERT INTO messages (
+            chat_id,
+            role,
+            content
+        )
         VALUES (?, ?, ?)
     """, (chat_id, "user", question))
 
     cursor.execute("""
-        INSERT INTO messages (chat_id, role, content)
+        INSERT INTO messages (
+            chat_id,
+            role,
+            content
+        )
         VALUES (?, ?, ?)
     """, (chat_id, "assistant", answer))
 
     cursor.execute("""
         UPDATE chats
         SET updated_at = CURRENT_TIMESTAMP
-        WHERE chat_id = ?
-    """, (chat_id,))
+        WHERE chat_id = ? AND owner_id = ?
+    """, (chat_id, owner_id))
 
     connection.commit()
     connection.close()
 
 
 # =========================================================
-# 13. GEMINI ANSWER GENERATION
+# 15. GEMINI ANSWER GENERATION
 # =========================================================
 
 def generate_answer(question, context, chat_history):
+
     if client is None:
         raise HTTPException(
             status_code=500,
-            detail="Gemini API key is missing. Check your environment variables."
+            detail="Gemini API key is missing."
         )
 
     history_text = ""
 
     for message in chat_history[-6:]:
+
         role = message["role"].upper()
-        history_text += f"\n{role}: {message['content']}\n"
+
+        history_text += (
+            f"\n{role}: {message['content']}\n"
+        )
 
     prompt = f"""
 You are an intelligent AI PDF Assistant.
@@ -490,7 +573,9 @@ Provide a helpful and accurate answer.
     last_error = None
 
     for model_name in models_to_try:
+
         try:
+
             print(f"Trying Gemini model: {model_name}")
 
             response = client.models.generate_content(
@@ -499,16 +584,27 @@ Provide a helpful and accurate answer.
             )
 
             if response.text:
-                print(f"Answer generated using: {model_name}")
+
+                print(
+                    f"Answer generated using: {model_name}"
+                )
+
                 return response.text
 
             last_error = "Gemini returned an empty response."
 
         except Exception as error:
-            last_error = str(error)
-            print(f"Model {model_name} failed: {last_error}")
 
-            if "503" not in last_error and "UNAVAILABLE" not in last_error:
+            last_error = str(error)
+
+            print(
+                f"Model {model_name} failed: {last_error}"
+            )
+
+            if (
+                "503" not in last_error
+                and "UNAVAILABLE" not in last_error
+            ):
                 break
 
     raise HTTPException(
@@ -518,22 +614,24 @@ Provide a helpful and accurate answer.
 
 
 # =========================================================
-# 14. HOME ROUTE
+# 16. HOME ROUTE
 # =========================================================
 
 @app.get("/")
 def home():
+
     return FileResponse(
         os.path.join(FRONTEND_DIR, "index.html")
     )
 
 
 # =========================================================
-# 15. FRONTEND FILE ROUTES
+# 17. FRONTEND FILE ROUTES
 # =========================================================
 
 @app.get("/style.css")
 def frontend_css():
+
     return FileResponse(
         os.path.join(FRONTEND_DIR, "style.css"),
         media_type="text/css"
@@ -542,6 +640,7 @@ def frontend_css():
 
 @app.get("/script.js")
 def frontend_javascript():
+
     return FileResponse(
         os.path.join(FRONTEND_DIR, "script.js"),
         media_type="application/javascript"
@@ -549,11 +648,12 @@ def frontend_javascript():
 
 
 # =========================================================
-# 16. HEALTH CHECK
+# 18. HEALTH CHECK
 # =========================================================
 
 @app.get("/api/health")
 def health_check():
+
     return {
         "status": "success",
         "message": "AI PDF Assistant backend is running."
@@ -561,11 +661,12 @@ def health_check():
 
 
 # =========================================================
-# 17. GEMINI TEST
+# 19. GEMINI TEST
 # =========================================================
 
 @app.get("/api/gemini-test")
 def gemini_test():
+
     if client is None:
         raise HTTPException(
             status_code=500,
@@ -573,6 +674,7 @@ def gemini_test():
         )
 
     try:
+
         response = client.models.generate_content(
             model=GEMINI_MODEL,
             contents="Reply with: Gemini connection successful."
@@ -584,6 +686,7 @@ def gemini_test():
         }
 
     except Exception as error:
+
         raise HTTPException(
             status_code=500,
             detail=str(error)
@@ -591,12 +694,14 @@ def gemini_test():
 
 
 # =========================================================
-# 18. EMBEDDING TEST
+# 20. EMBEDDING TEST
 # =========================================================
 
 @app.get("/api/embedding-test")
 def embedding_test():
+
     try:
+
         embedding = generate_embeddings(
             ["Testing the embedding model"],
             task_type="RETRIEVAL_QUERY"
@@ -609,6 +714,7 @@ def embedding_test():
         }
 
     except Exception as error:
+
         raise HTTPException(
             status_code=500,
             detail=str(error)
@@ -616,12 +722,19 @@ def embedding_test():
 
 
 # =========================================================
-# 19. UPLOAD PDF
+# 21. UPLOAD PDF
 # =========================================================
 
 @app.post("/api/upload")
-async def upload_pdf(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith(".pdf"):
+async def upload_pdf(
+    request: Request,
+    file: UploadFile = File(...)
+):
+
+    owner_id = get_workspace_id(request)
+
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are allowed."
@@ -630,6 +743,7 @@ async def upload_pdf(file: UploadFile = File(...)):
     file_bytes = await file.read()
 
     if not file_bytes:
+
         raise HTTPException(
             status_code=400,
             detail="The uploaded file is empty."
@@ -643,6 +757,7 @@ async def upload_pdf(file: UploadFile = File(...)):
     )
 
     try:
+
         pdf_document = fitz.open(
             stream=file_bytes,
             filetype="pdf"
@@ -652,6 +767,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         pdf_document.close()
 
         if total_pages == 0:
+
             raise HTTPException(
                 status_code=400,
                 detail="The PDF contains no pages."
@@ -663,6 +779,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         pages = extract_pdf_pages(pdf_path)
 
         if not pages:
+
             raise HTTPException(
                 status_code=400,
                 detail="No readable text found. The PDF may be scanned."
@@ -673,6 +790,7 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         documents[document_id] = {
             "document_id": document_id,
+            "owner_id": owner_id,
             "filename": file.filename,
             "file_path": pdf_path,
             "total_pages": total_pages,
@@ -693,11 +811,14 @@ async def upload_pdf(file: UploadFile = File(...)):
         }
 
     except HTTPException:
+
         if os.path.exists(pdf_path):
             os.remove(pdf_path)
+
         raise
 
     except Exception as error:
+
         if os.path.exists(pdf_path):
             os.remove(pdf_path)
 
@@ -708,19 +829,25 @@ async def upload_pdf(file: UploadFile = File(...)):
 
 
 # =========================================================
-# 20. GET UPLOADED DOCUMENTS
+# 22. GET UPLOADED DOCUMENTS
 # =========================================================
 
 @app.get("/api/documents")
-def get_documents():
+def get_documents(request: Request):
+
+    owner_id = get_workspace_id(request)
+
     result = []
 
     for document_id, document in documents.items():
-        result.append({
-            "document_id": document_id,
-            "filename": document["filename"],
-            "total_pages": document["total_pages"]
-        })
+
+        if document["owner_id"] == owner_id:
+
+            result.append({
+                "document_id": document_id,
+                "filename": document["filename"],
+                "total_pages": document["total_pages"]
+            })
 
     return {
         "status": "success",
@@ -729,62 +856,87 @@ def get_documents():
 
 
 # =========================================================
-# 21. ASK QUESTION
+# 23. ASK QUESTION
 # =========================================================
 
 @app.post("/api/ask")
-def ask_question(request: QuestionRequest):
-    question = request.question.strip()
+def ask_question(
+    request: Request,
+    question_request: QuestionRequest
+):
+
+    owner_id = get_workspace_id(request)
+
+    question = question_request.question.strip()
 
     if not question:
+
         raise HTTPException(
             status_code=400,
             detail="Question cannot be empty."
         )
 
-    document_id = request.document_id
+    document_id = question_request.document_id
 
     if document_id not in documents:
+
         raise HTTPException(
             status_code=404,
             detail="Document not found. Please upload the PDF again."
         )
 
     document = documents[document_id]
-    chat_id = request.chat_id
+
+    if document["owner_id"] != owner_id:
+
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have access to this document."
+        )
+
+    chat_id = question_request.chat_id
 
     if chat_id:
+
         connection = get_database_connection()
         cursor = connection.cursor()
 
         cursor.execute("""
             SELECT document_id
             FROM chats
-            WHERE chat_id = ?
-        """, (chat_id,))
+            WHERE chat_id = ? AND owner_id = ?
+        """, (chat_id, owner_id))
 
         existing_chat = cursor.fetchone()
         connection.close()
 
         if existing_chat is None:
+
             raise HTTPException(
                 status_code=404,
                 detail="Chat not found."
             )
 
         if existing_chat["document_id"] != document_id:
+
             raise HTTPException(
                 status_code=400,
                 detail="This chat belongs to a different document."
             )
 
     else:
+
         chat_id = str(uuid.uuid4())
 
     requested_page = detect_page_number(question)
 
     if requested_page is not None:
-        if requested_page < 1 or requested_page > document["total_pages"]:
+
+        if (
+            requested_page < 1
+            or requested_page > document["total_pages"]
+        ):
+
             raise HTTPException(
                 status_code=400,
                 detail=(
@@ -801,12 +953,16 @@ def ask_question(request: QuestionRequest):
         retrieval_mode = "page"
 
         if not retrieved_chunks:
+
             raise HTTPException(
                 status_code=404,
-                detail=f"No readable text was found on page {requested_page}."
+                detail=(
+                    f"No readable text was found on page {requested_page}."
+                )
             )
 
     else:
+
         retrieved_chunks = retrieve_relevant_chunks(
             document,
             question
@@ -815,6 +971,7 @@ def ask_question(request: QuestionRequest):
         retrieval_mode = "semantic"
 
         if not retrieved_chunks:
+
             raise HTTPException(
                 status_code=404,
                 detail=(
@@ -826,6 +983,7 @@ def ask_question(request: QuestionRequest):
     context_parts = []
 
     for chunk in retrieved_chunks:
+
         context_parts.append(
             f"PAGE {chunk['page']}:\n{chunk['text']}"
         )
@@ -843,6 +1001,7 @@ def ask_question(request: QuestionRequest):
     save_chat_messages(
         chat_id,
         document_id,
+        owner_id,
         question,
         answer
     )
@@ -867,29 +1026,42 @@ def ask_question(request: QuestionRequest):
 
 
 # =========================================================
-# 22. GET ALL SAVED CHATS
+# 24. GET SAVED CHATS
 # =========================================================
 
 @app.get("/api/chats")
-def get_all_chats(document_id: str | None = None):
+def get_all_chats(
+    request: Request,
+    document_id: str | None = None
+):
+
+    owner_id = get_workspace_id(request)
+
     connection = get_database_connection()
     cursor = connection.cursor()
 
     if document_id:
-        cursor.execute("""
-            SELECT *
-            FROM chats
-            WHERE document_id = ?
-            ORDER BY updated_at DESC
-        """, (document_id,))
-    else:
-        cursor.execute("""
-            SELECT *
-            FROM chats
-            ORDER BY updated_at DESC
-        """)
 
-    chats = [dict(row) for row in cursor.fetchall()]
+        cursor.execute("""
+            SELECT *
+            FROM chats
+            WHERE document_id = ? AND owner_id = ?
+            ORDER BY updated_at DESC
+        """, (document_id, owner_id))
+
+    else:
+
+        cursor.execute("""
+            SELECT *
+            FROM chats
+            WHERE owner_id = ?
+            ORDER BY updated_at DESC
+        """, (owner_id,))
+
+    chats = [
+        dict(row)
+        for row in cursor.fetchall()
+    ]
 
     connection.close()
 
@@ -900,23 +1072,30 @@ def get_all_chats(document_id: str | None = None):
 
 
 # =========================================================
-# 23. GET MESSAGES FROM ONE CHAT
+# 25. GET ONE CHAT
 # =========================================================
 
 @app.get("/api/chats/{chat_id}")
-def get_one_chat(chat_id: str):
+def get_one_chat(
+    chat_id: str,
+    request: Request
+):
+
+    owner_id = get_workspace_id(request)
+
     connection = get_database_connection()
     cursor = connection.cursor()
 
     cursor.execute("""
         SELECT *
         FROM chats
-        WHERE chat_id = ?
-    """, (chat_id,))
+        WHERE chat_id = ? AND owner_id = ?
+    """, (chat_id, owner_id))
 
     chat = cursor.fetchone()
 
     if chat is None:
+
         connection.close()
 
         raise HTTPException(
@@ -931,7 +1110,10 @@ def get_one_chat(chat_id: str):
         ORDER BY id ASC
     """, (chat_id,))
 
-    messages = [dict(row) for row in cursor.fetchall()]
+    messages = [
+        dict(row)
+        for row in cursor.fetchall()
+    ]
 
     connection.close()
 
