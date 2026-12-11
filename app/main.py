@@ -1,4 +1,4 @@
-
+import time
 import os
 import re
 import uuid
@@ -188,7 +188,79 @@ def create_chunks(pages):
 # 7. GEMINI EMBEDDINGS
 # =========================================================
 
+
 def generate_embeddings(texts, task_type):
+
+    if client is None:
+        raise HTTPException(
+            status_code=500,
+            detail="Gemini API key is missing."
+        )
+
+    all_embeddings = []
+
+    for start in range(0, len(texts), EMBEDDING_BATCH_SIZE):
+
+        batch = texts[start:start + EMBEDDING_BATCH_SIZE]
+
+        for attempt in range(4):
+
+            try:
+
+                response = client.models.embed_content(
+                    model=EMBEDDING_MODEL,
+                    contents=batch,
+                    config=EmbedContentConfig(
+                        task_type=task_type,
+                        output_dimensionality=EMBEDDING_DIMENSION
+                    )
+                )
+
+                if not response.embeddings:
+                    raise ValueError(
+                        "Gemini returned empty embeddings."
+                    )
+
+                for item in response.embeddings:
+                    all_embeddings.append(item.values)
+
+                break
+
+            except Exception as error:
+
+                error_message = str(error)
+
+                is_rate_limit = (
+                    "429" in error_message
+                    or "RESOURCE_EXHAUSTED" in error_message
+                )
+
+                if is_rate_limit and attempt < 3:
+
+                    wait_time = 22 * (attempt + 1)
+
+                    print(
+                        f"Gemini rate limit reached. "
+                        f"Retrying in {wait_time} seconds..."
+                    )
+
+                    time.sleep(wait_time)
+
+                else:
+                    raise
+
+    embeddings = np.asarray(
+        all_embeddings,
+        dtype="float32"
+    )
+
+    if embeddings.ndim != 2 or len(embeddings) != len(texts):
+        raise ValueError("Invalid embedding response from Gemini.")
+
+    faiss.normalize_L2(embeddings)
+
+    return embeddings
+
     if client is None:
         raise HTTPException(
             status_code=500,
