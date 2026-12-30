@@ -1,178 +1,206 @@
 
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#070912">
 
-    <title>AI PDF Assistant</title>
+    <title>PDFPilot — AI PDF Assistant</title>
+    <meta name="description" content="Your intelligent AI-powered PDF reading and research assistant.">
 
-    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet" href="/style.css?v=3">
 </head>
 
 <body>
+<div class="app-container">
 
-    <div class="app-container">
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
 
-        <!-- SIDEBAR -->
-        <aside class="sidebar">
+        <div class="logo">
+            <div class="logo-icon">✦</div>
+            <div class="logo-name">
+                <h2>PDF<span>Pilot</span></h2>
+                <p>INTELLIGENT WORKSPACE</p>
+            </div>
+        </div>
 
-            <div class="logo">
-                <div class="logo-icon">AI</div>
-                <h2>PDF Assistant</h2>
+        <button class="new-chat-btn" id="newChatBtn">
+            <span class="plus-icon">＋</span>
+            <span>New conversation</span>
+        </button>
+
+        <div class="sidebar-section">
+
+            <div class="section-heading">
+                <h3>YOUR LIBRARY</h3>
+                <span class="document-counter" id="documentCount">0</span>
             </div>
 
-            <button class="new-chat-btn" id="newChatBtn">
-                + New Chat
-            </button>
+            <label for="pdfInput" class="upload-btn">
+                <span class="upload-icon">↑</span>
+                <span>Upload PDF</span>
+            </label>
 
-            <!-- DOCUMENT SECTION -->
-            <div class="sidebar-section">
+            <input
+                type="file"
+                id="pdfInput"
+                accept=".pdf,application/pdf"
+                multiple
+                hidden
+            >
 
-                <div class="section-heading">
-                    <h3>My Documents</h3>
-                    <span id="documentCount">0</span>
-                </div>
-
-                <label for="pdfInput" class="upload-btn">
-                    <span>+</span>
-                    Upload PDF
-                </label>
-
-                <input
-                    type="file"
-                    id="pdfInput"
-                    accept=".pdf,application/pdf"
-                    multiple
-                    hidden
-                >
-
-                <div id="documentList" class="document-list">
-
-                    <p class="empty-documents">
-                        No documents uploaded yet.
-                    </p>
-
-                </div>
-
+            <div id="documentList" class="document-list">
+                <p class="empty-documents">
+                    Your documents will appear here.
+                </p>
             </div>
 
-            <!-- SIDEBAR FOOTER -->
-            <div class="sidebar-footer">
-                <div class="user-avatar">U</div>
+        </div>
 
-                <div class="user-info">
-                    <h4>My Workspace</h4>
-                    <p>AI PDF Assistant</p>
+        <div class="sidebar-footer">
+            <div class="avatar">AI</div>
+            <div class="user-info">
+                <h4>Personal Workspace</h4>
+                <p>Your private document space</p>
+            </div>
+            <span class="online-indicator"></span>
+        </div>
+
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-content">
+
+        <!-- HEADER -->
+        <header class="top-header">
+
+            <div class="header-left">
+                <div class="breadcrumb">
+                    <span>Workspace</span>
+                    <span class="breadcrumb-divider">/</span>
+                    <strong id="pageTitle">AI Assistant</strong>
                 </div>
+
+                <p id="selectedDocument">
+                    Select a document to get started
+                </p>
             </div>
 
-        </aside>
+            <div class="connection-status">
+                <span class="status-dot"></span>
+                <span>Systems operational</span>
+            </div>
 
+        </header>
 
-        <!-- MAIN CONTENT -->
-        <main class="main-content">
+        <!-- CHAT AREA -->
+        <section class="chat-container">
 
-            <!-- TOP HEADER -->
-            <header class="top-header">
+            <!-- WELCOME SCREEN -->
+            <div id="welcomeScreen" class="welcome-screen">
 
-                <div>
-                    <h2 id="pageTitle">AI PDF Assistant</h2>
-                    <p id="selectedDocument">
-                        Select a document to get started
-                    </p>
+                <div class="welcome-badge">
+                    <span class="sparkle">✦</span>
+                    YOUR DOCUMENTS, UNDERSTOOD
                 </div>
 
-                <div class="connection-status">
-                    <span class="status-dot"></span>
-                    Backend Connected
+                <div class="hero-icon">
+                    <div class="hero-icon-inner">✧</div>
+                    <div class="hero-orbit orbit-one"></div>
+                    <div class="hero-orbit orbit-two"></div>
                 </div>
 
-            </header>
+                <h1>
+                    Knowledge begins<br>
+                    with <span>one question.</span>
+                </h1>
 
-
-            <!-- CHAT AREA -->
-            <section class="chat-container">
-
-                <div id="welcomeScreen" class="welcome-screen">
-
-                    <div class="welcome-icon">
-                        ✨
-                    </div>
-
-                    <h1>Chat with your PDFs</h1>
-
-                    <p>
-                        Upload your PDF documents and ask questions.
-                        Your AI assistant will find relevant information
-                        and provide answers based on your documents.
-                    </p>
-
-                    <div class="welcome-cards">
-
-                        <div class="suggestion-card">
-                            <span>📚</span>
-                            <h3>Understand</h3>
-                            <p>Get simple explanations of complex topics.</p>
-                        </div>
-
-                        <div class="suggestion-card">
-                            <span>🔍</span>
-                            <h3>Find Information</h3>
-                            <p>Quickly find specific information in PDFs.</p>
-                        </div>
-
-                        <div class="suggestion-card">
-                            <span>💡</span>
-                            <h3>Learn Faster</h3>
-                            <p>Ask questions and learn from your documents.</p>
-                        </div>
-
-                    </div>
-
-                </div>
-
-
-                <!-- CHAT MESSAGES -->
-                <div id="chatMessages" class="chat-messages">
-
-                </div>
-
-            </section>
-
-
-            <!-- MESSAGE INPUT -->
-            <footer class="chat-footer">
-
-                <div class="chat-input-container">
-
-                    <textarea
-                        id="questionInput"
-                        placeholder="Ask a question about your PDF..."
-                        rows="1"
-                    ></textarea>
-
-                    <button id="sendBtn" class="send-btn" disabled>
-                        ↑
-                    </button>
-
-                </div>
-
-                <p class="input-hint">
-                    AI-generated answers may contain mistakes.
-                    Verify important information with your PDF.
+                <p class="hero-description">
+                    Upload your PDF documents and let AI help you
+                    understand, explore and discover information
+                    hidden inside your files.
                 </p>
 
-            </footer>
+                <div class="welcome-cards">
 
-        </main>
+                    <div class="suggestion-card">
+                        <div class="card-icon purple-icon">✧</div>
+                        <h3>Understand anything</h3>
+                        <p>Turn complex information into simple explanations.</p>
+                        <span class="card-arrow">↗</span>
+                    </div>
 
-    </div>
+                    <div class="suggestion-card">
+                        <div class="card-icon blue-icon">⌕</div>
+                        <h3>Find answers faster</h3>
+                        <p>Discover relevant information from your documents.</p>
+                        <span class="card-arrow">↗</span>
+                    </div>
 
+                    <div class="suggestion-card">
+                        <div class="card-icon cyan-icon">⌁</div>
+                        <h3>Learn intelligently</h3>
+                        <p>Ask questions and explore your documents naturally.</p>
+                        <span class="card-arrow">↗</span>
+                    </div>
 
-    <script src="script.js"></script>
+                </div>
+
+                <div class="upload-hint">
+                    <span>↑</span>
+                    Start by uploading a PDF from your library
+                </div>
+
+            </div>
+
+            <!-- CHAT MESSAGES -->
+            <div id="chatMessages" class="chat-messages"></div>
+
+        </section>
+
+        <!-- MESSAGE INPUT -->
+        <footer class="chat-footer">
+
+            <div class="chat-input-container">
+
+                <div class="input-leading-icon">✧</div>
+
+                <textarea
+                    id="questionInput"
+                    placeholder="Ask anything about your document..."
+                    rows="1"
+                    disabled
+                ></textarea>
+
+                <button id="sendBtn" class="send-btn" disabled aria-label="Send message">
+                    ↑
+                </button>
+
+            </div>
+
+            <div class="input-bottom">
+                <p class="input-hint">
+                    AI can make mistakes. Verify important answers with your source document.
+                </p>
+
+                <span class="powered-label">
+                    POWERED BY AI
+                </span>
+            </div>
+
+        </footer>
+
+    </main>
+
+</div>
+
+<script src="/script.js?v=3"></script>
 
 </body>
-
 </html>
